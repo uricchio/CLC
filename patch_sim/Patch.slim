@@ -1,0 +1,230 @@
+// Keywords: nonWF, non-Wright-Fisher
+
+initialize() {
+	initializeSLiMModelType("nonWF");
+	
+	defineConstant("L", c(0.0, 0.0, 1.0));
+	
+	initializeMutationRate(1e-8);
+	initializeMutationType("m1", 0.5, "f", 0.0); // neutral
+	initializeMutationType("m2", 0.5, "n", 0.0,0.01); // QTLs
+	m2.convertToSubstitution = F;
+	
+	// g1 is a neutral region, g2 is a QTL
+	initializeGenomicElementType("g1", m1, 1);
+	initializeGenomicElementType("g2", c(m1,m2), c(0.1, 1));
+	
+	// chromosome of length 500 kb with one QTL region
+	initializeGenomicElement(g1, 0, 99999);
+	initializeGenomicElement(g2, 100000, 999999);
+	initializeRecombinationRate(c(1e-6,0.5,1e-6),c(99999,100000,999999));
+	
+	// QTL-related constants used below
+	defineConstant("QTL_mu", c(0., 0.));
+	//defineConstant("rho", 0.99);
+	defineConstant("QTL_cov", rho);
+	defineConstant("QTL_sigma", matrix(c(1,QTL_cov,QTL_cov,1), nrow=2));
+	defineGlobal("QTL_optima", c(30., 0.));
+	
+	// Pop size
+	defineConstant("N0", 1000);
+	
+	defineConstant("omega_L", 25.);
+	defineConstant("omega_A", 5.);
+	
+	defineConstant("eta", 0.0);
+	defineConstant("optP2", 5);
+	
+	defineConstant("simID", 1);
+	defineGlobal("m", 0.0);
+	defineConstant("main_dir", "/Users/telemacher/projects/lifeCycTherm/patch_sim/simData/");
+	
+	defineGlobal("larvalMeanp1",0.);
+	defineGlobal("larvalGVp1",0.);
+	defineGlobal("larvalMeanp2",0.);
+	defineGlobal("larvalGVp2",0.);
+	
+	defineGlobal("adultMeanp1",0.);
+	defineGlobal("adultGVp1",0.);
+	defineGlobal("adultMeanp2",0.);
+	defineGlobal("adultGVp2",0.);
+
+}
+
+mutation(m2) {
+	// draw mutational effects for the new m2 mutation
+	effects = rmvnorm(1, QTL_mu, QTL_sigma);
+	
+	//print(effects);
+	
+	mut.setValue("e0", 0.2*effects[0]);
+	mut.setValue("e1", 0.2*effects[1]);
+	
+	// remember all drawn effects, for our final output
+	old_effects = sim.getValue("all_effects");
+	sim.setValue("all_effects", rbind(old_effects, effects));
+	return T;
+}
+
+mutationEffect(m2) { return 1.0; }
+
+reproduction() {
+	if (individual.age > 0) {
+		mate = subpop.sampleIndividuals(1, minAge=1);
+		subpop.addCrossed(individual, mate);
+	}
+}
+
+
+//reproduction() {
+//K = sim.getValue("K");
+
+//	parents1 = subpop.sampleIndividuals(N0, minAge=1);
+//	parents2 = subpop.sampleIndividuals(N0, minAge=1);
+//	for (i in size(parents1)-1)
+//		subpop.addCrossed(parents1[i], parents2[i]);
+//	//self.active = 0;
+//}
+
+
+1 early() {
+	sim.addSubpop("p1", N0);
+	sim.addSubpop("p2", N0);
+	p1.individuals.age = rdunif(N0, min=0, max=2);
+	p2.individuals.age = rdunif(N0, min=0, max=2);
+}
+
+
+1 late() {
+	defineConstant("LOG", community.createLogFile(main_dir+"sim_log." + rho + ".txt", logInterval=NULL));
+	LOG.addCycle();
+   LOG.addCustomColumn("p1larvalMean", "larvalMeanp1;");
+   LOG.addCustomColumn("p1larvalVar", "larvalGVp1;");
+   LOG.addCustomColumn("p2larvalMean", "larvalMeanp2;");
+   LOG.addCustomColumn("p2larvalVar", "larvalGVp2;");
+   
+   LOG.addCustomColumn("p1adultMean", "adultMeanp1;");
+   LOG.addCustomColumn("p1adultVar", "adultGVp1;");
+   LOG.addCustomColumn("p2adultMean", "adultMeanp2;");
+   LOG.addCustomColumn("p2adultVar", "adultGVp2;");
+   
+   LOG.addCustomColumn("FSTNeutral", "calcFST(p1.genomes, p2.genomes,muts=sim.mutationsOfType(m1));");
+   LOG.addCustomColumn("FSTSelected", "calcFST(p1.genomes, p2.genomes,muts=sim.mutationsOfType(m2));");
+   
+  
+}
+
+early() {
+	
+	
+	// migration
+	
+	inds = sim.subpopulations.individuals;
+	
+	larvae = inds[inds.age == 0];
+	
+	count = 0;
+	for (ind in larvae) {
+		count = count + 1;
+	}
+	
+	migrants = sample(larvae, asInteger(count*m));
+	
+	if (size(migrants) > 0) {
+		
+		currentSubpopID = migrants.subpopulation.id;
+		//print(currentSubpopID);
+		
+		p1.takeMigrants(migrants[currentSubpopID != 1]);
+		p2.takeMigrants(migrants[currentSubpopID != 2]);
+	}
+	
+	
+	// selection
+	
+	for (subpop in sim.subpopulations) {
+		
+		inds2 = subpop.individuals;
+		ages = inds2.age;
+		mortality = L[ages];
+		survival = 1 - mortality;
+		inds2.fitnessScaling = survival;
+		//catn(sim.cycle + " " +mean(inds2.fitnessScaling));
+		//catn(subpop.id + " " +subpop.individualCount);			
+		
+		//print(mean(inds.fitnessScaling));
+		
+		for (ind2 in inds2) {
+			
+			//print(ind2.subpopulation.id);			
+			
+			muts = ind2.genomes.mutationsOfType(m2);
+			
+			phenotype0 = size(muts) ? sum(muts.getValue("e0")) + QTL_optima[0] else QTL_optima[0];
+			phenotype1 = size(muts) ? sum(muts.getValue("e1")) + QTL_optima[1] else QTL_optima[1];
+			
+			ind2.setValue("phenotype0", phenotype0);
+			ind2.setValue("phenotype1", phenotype1);
+			
+			
+			if (ind2.age == 0) {
+				//print(QTL_optima[0]+(ind2.subpopulation.id-1)*optP2 -phenotype0);
+				ind2.setValue("QTLfitness", dnorm(QTL_optima[0]+(ind2.subpopulation.id-1)*optP2 -phenotype0,0.0,omega_L)/dnorm(0.,0.,omega_L));
+			} else {
+				ind2.setValue("QTLfitness", dnorm(QTL_optima[1]+(ind2.subpopulation.id-1)*optP2-phenotype1,0.0,omega_A)/dnorm(0.,0.,omega_A));
+			}
+		}
+		
+		//print(mean(inds2.getValue("QTLfitness")));
+		
+		inds2.fitnessScaling = inds2.fitnessScaling*inds2.getValue("QTLfitness");
+		//inds2.fitnessScaling = inds2.fitnessScaling*1/(max(inds2.fitnessScaling));
+		subpop.fitnessScaling = min(N0/subpop.individualCount, 2.);
+		
+		//print(mean(inds2.fitnessScaling));		
+		if (sim.cycle % 100 == 0) {
+			larvae = inds2[inds2.age == 0];
+			adults = inds2[inds2.age==1];
+			catn("generation " + sim.cycle + ", subpop " + subpop.id);
+			
+			catn(mean(larvae.getValue("phenotype0")));
+			catn(mean(adults.getValue("phenotype1")));
+			catn(var(larvae.getValue("phenotype0")));
+			catn(var(adults.getValue("phenotype1")));
+			catn();
+		}
+	}
+	
+	if (sim.cycle % 100 == 0) {
+			p1larvae = p1.individuals[p1.individuals.age == 0];
+			p1adults = p1.individuals[p1.individuals.age==1];
+			//catn("generation " + sim.cycle + ", subpop " + subpop.id);
+			
+			defineGlobal("larvalMeanp1", mean(p1larvae.getValue("phenotype0")));
+			defineGlobal("adultMeanp1", mean(p1adults.getValue("phenotype1")));
+			defineGlobal("larvalGVp1", var(p1larvae.getValue("phenotype0")));
+			defineGlobal("adultGVp1", var(p1adults.getValue("phenotype1")));
+			
+	
+			p2larvae = p2.individuals[p2.individuals.age == 0];
+			p2adults = p2.individuals[p2.individuals.age == 1];
+			//catn("generation " + sim.cycle + ", subpop " + subpop.id);
+			
+			defineGlobal("larvalMeanp2", mean(p2larvae.getValue("phenotype0")));
+			defineGlobal("adultMeanp2", mean(p2adults.getValue("phenotype1")));
+			defineGlobal("larvalGVp2", var(p2larvae.getValue("phenotype0")));
+			defineGlobal("adultGVp2", var(p2adults.getValue("phenotype1")));
+			
+			LOG.logRow();
+	
+	}
+}
+
+
+
+8000 early() {
+	defineGlobal("m", 0.01);
+}
+
+
+12000 late() {  }

@@ -1,0 +1,287 @@
+
+initialize() {
+	initializeMutationRate(5e-8);
+	initializeMutationType("m1", 0.5, "f", 0.0); // neutral
+	initializeMutationType("m2", 0.5, "n", 0.0,0.01); // QTLs
+	m2.convertToSubstitution = F;
+	
+	// g1 is a neutral region, g2 is a QTL
+	initializeGenomicElementType("g1", m1, 1);
+	initializeGenomicElementType("g2", c(m1,m2), c(0.1, 1));
+	
+	// chromosome of length 500 kb with one QTL region
+	initializeGenomicElement(g1, 0, 99999);
+	initializeGenomicElement(g2, 100000, 999999);
+	initializeRecombinationRate(c(1e-6,0.5,1e-6),c(99999,100000,999999));
+	
+	// QTL-related constants used below
+	defineConstant("QTL_mu", c(0., 0.));
+	defineConstant("QTL_cov",  -0.999);
+	defineConstant("QTL_sigma", matrix(c(1,QTL_cov,QTL_cov,1), nrow=2));
+	defineGlobal("QTL_optima", c(0., 30.));
+	
+	// Pop size
+	defineConstant("N0", 200);
+	
+	defineConstant("C_L", 0.5);
+	defineConstant("C_A", 0.9);
+	defineConstant("omega_L", 10.0);
+	defineConstant("omega_A", 10.);
+
+	defineConstant("eta", 0.0);
+	defineConstant("optP2", 5.0);
+	
+	defineConstant("simID", 1);
+	
+	//catn("\nQTL DFE means: ");
+	//print(QTL_mu);
+	//catn("\nQTL DFE variance-covariance matrix: ");
+	//print(QTL_sigma);
+}
+
+mutation(m2) {
+	// draw mutational effects for the new m2 mutation
+	effects = rmvnorm(1, QTL_mu, QTL_sigma);
+	
+	//print(effects);
+	
+	mut.setValue("e0", effects[0]);
+	mut.setValue("e1", effects[1]);
+	
+	// remember all drawn effects, for our final output
+	old_effects = sim.getValue("all_effects");
+	sim.setValue("all_effects", rbind(old_effects, effects));
+	return T;
+}
+
+mutationEffect(m2) { return 1.0; }
+
+1 early() { sim.addSubpop("p1", N0); }
+
+
+2000 early () {
+	sim.addSubpopSplit("p2", N0, p1);
+	p1.setMigrationRates(p2, 0.5);
+   p2.setMigrationRates(p1, 0.5);
+}
+
+
+late() {
+	
+	sim.subpopulations.individuals.tagF = 0.;
+	
+	
+	
+	
+	//print(rho);
+	
+	if (length(p1.individuals) > 0) {
+		
+		phenos0 = c();
+		phenos1 = c();
+		
+		
+		
+		for (ind in p1.individuals) {
+			// construct phenotypes from additive effects of QTL mutations
+			muts = ind.genomes.mutationsOfType(m2);
+			
+			phenotype0 = size(muts) ? sum(muts.getValue("e0")) + QTL_optima[0] else QTL_optima[0];
+			phenotype1 = size(muts) ? sum(muts.getValue("e1")) + QTL_optima[1] else QTL_optima[1];
+			
+			phenos0 = c(phenos0,phenotype0);
+			phenos1 = c(phenos1,phenotype1);
+			
+			//print(c(phenotype0, phenotype1));
+			
+			ind.setValue("phenotype0", phenotype0);
+			ind.setValue("phenotype1", phenotype1);
+		
+		}
+		
+		
+		for (ind in p1.individuals) {
+			
+			
+			phenotype0 = ind.getValue("phenotype0");
+			
+			// calculate fitness effects
+			effect0 = ifelse(phenotype0 > QTL_optima[0], dnorm(QTL_optima[0]-phenotype0,0.0,omega_L), dnorm(QTL_optima[0]-phenotype0,0.0,omega_L));
+			
+			ind.setValue("effect0", effect0);
+			
+			ind.fitnessScaling = effect0;
+		}
+		
+		
+		// calculate number of surviving 
+		Nsurv = p1.individualCount;
+		if (sim.cycle > 4*N0) {
+			Nsurv = p1.individualCount*C_L*((omega_L^2/(omega_L^2+var(phenos0)))^0.5)*exp(-(QTL_optima[0]-mean(phenos0))^2/(2*omega_L^2+2*var(phenos0)));
+		}
+		if (Nsurv < 2) {
+			Nsurv = 2;
+		}
+		
+		//mort sel on life larvae
+		w = asFloat(p1.individuals.fitnessScaling);
+		
+		if (sim.cycle > N0*4) {
+			sample(p1.individuals,asInteger(Nsurv),weights = w).tagF = 1.;
+		} else {
+			sample(p1.individuals,100,weights = w).tagF = 1.;
+		}
+		
+		// adult stage fitness after mort sel on larvae
+		for (ind in p1.individuals) {
+			phenotype1 = ind.getValue("phenotype1");
+			effect1 = ifelse(phenotype1 < QTL_optima[1], dnorm(QTL_optima[1]-phenotype1,0.0,omega_A), dnorm(QTL_optima[1]-phenotype1,0.0,omega_A));
+			
+			ind.setValue("effect1", effect1);
+			ind.fitnessScaling = effect1*ind.tagF;
+		}
+		
+		newPhenos0 = c();
+		newPhenos1 = c();
+		for (ind in p1.individuals) {
+			if (ind.tagF != 0.) {
+				newPhenos1 = c(newPhenos1, ind.getValue("phenotype1"));
+				newPhenos0 = c(newPhenos0, ind.getValue("phenotype0"));
+			}
+		}
+		
+		//rho = cov(phenos0,phenos1)/((var(phenos0)*var(phenos1))^0.5);
+		//GL = var(phenos0);
+		//GA = var(phenos1);
+		//gamma_L = 1/(omega_L^2+var(phenos0));
+		//gamma_A = 1/(omega_A^2+var(phenos1));
+		
+		
+		if (sim.cycle > 2000) {
+			
+			phenos0 = c();
+			phenos1 = c();
+			
+			
+			
+			for (ind in p2.individuals) {
+				// construct phenotypes from additive effects of QTL mutations
+				muts = ind.genomes.mutationsOfType(m2);
+				
+				phenotype0 = size(muts) ? sum(muts.getValue("e0")) + QTL_optima[0] else QTL_optima[0];
+				phenotype1 = size(muts) ? sum(muts.getValue("e1")) + QTL_optima[1] else QTL_optima[1];
+				
+				phenos0 = c(phenos0,phenotype0);
+				phenos1 = c(phenos1,phenotype1);
+				
+				//print(c(phenotype0, phenotype1));
+				
+				ind.setValue("phenotype0", phenotype0);
+				ind.setValue("phenotype1", phenotype1);
+			
+			}
+			
+			
+			for (ind in p2.individuals) {
+				
+				
+				phenotype0 = ind.getValue("phenotype0");
+				
+				// calculate fitness effects
+				effect0 =  dnorm(QTL_optima[0]+optP2-phenotype0,0.0,omega_L);
+				
+				ind.setValue("effect0", effect0);
+				
+				ind.fitnessScaling = effect0;
+			}
+			
+			
+			// calculate number of surviving 
+			Nsurv = p2.individualCount;
+			if (sim.cycle > 4*N0) {
+				Nsurv = p2.individualCount*C_L*((omega_L^2/(omega_L^2+var(phenos0)))^0.5)*exp(-(QTL_optima[0]+optP2-mean(phenos0))^2/(2*omega_L^2+2*var(phenos0)));
+			}
+			if (Nsurv < 2) {
+			   catn("here");
+				Nsurv = 2;
+			}
+			
+			//mort sel on life larvae
+			w = asFloat(p2.individuals.fitnessScaling);
+			
+			if (sim.cycle > N0*4) {
+				sample(p2.individuals,asInteger(Nsurv),weights = w).tagF = 1.;
+			} else {
+				sample(p2.individuals,100,weights = w).tagF = 1.;
+			}
+			
+			// adult stage fitness after mort sel on larvae
+			for (ind in p2.individuals) {
+				phenotype1 = ind.getValue("phenotype1");
+				effect1 = dnorm(QTL_optima[1]+optP2-phenotype1,0.0,omega_A);
+				
+				ind.setValue("effect1", effect1);
+				ind.fitnessScaling = effect1*ind.tagF;
+			}
+			
+			newPhenos0 = c();
+			newPhenos1 = c();
+			for (ind in p1.individuals) {
+				if (ind.tagF != 0.) {
+					newPhenos1 = c(newPhenos1, ind.getValue("phenotype1"));
+					newPhenos0 = c(newPhenos0, ind.getValue("phenotype0"));
+				}
+			}
+			
+			rho = cov(phenos0,phenos1)/((var(phenos0)*var(phenos1))^0.5);
+			GL = var(phenos0);
+			GA = var(phenos1);
+		
+		
+		}
+	}
+
+}
+
+
+
+1:6600 early() {
+	
+	if (sim.cycle % 100 != 0 | sim.cycle < 2200)
+		return;
+	
+	// print final phenotypes versus their optima
+	inds = p1.individuals;
+	//f0_mean = mean(inds.getValue("effect0"));
+	//f1_mean = mean(inds.getValue("effect1"));
+	phenos0 = inds.getValue("phenotype0");
+	phenos1 = inds.getValue("phenotype1");
+	p0_mean = mean(inds.getValue("phenotype0"));
+	p1_mean = mean(inds.getValue("phenotype1"));
+	p0_sd = var(inds.getValue("phenotype0"))^0.5;
+	p1_sd = var(inds.getValue("phenotype1"))^0.5;
+	catn();
+	catn("Cycle: " + sim.cycle);
+	
+   op1 = QTL_optima[0]; //+optP2;
+   op2 =  QTL_optima[1]; //+optP2;	
+	
+	additive = sim.subpopulations.individuals.sumOfMutationsOfType(m2);
+	catn("Mean pheno 0: " + p0_mean + " (" + op1 + ")");
+	catn("Mean pheno 1: " + p1_mean + " (" + op2 + ")");
+	catn("SD pheno 0: " + p0_sd );
+	catn("SD pheno 1: " + p1_sd );
+
+   rho = cov(phenos0,phenos1)/((var(phenos0)*var(phenos1))^0.5);
+   catn(rho);
+	
+	// get het
+	//g = inds.genomes;
+	//muts1 = sim.mutationsOfType(m1);
+	//muts2 = sim.mutationsOfType(m2);
+	//catn("neutral Het: " + calcHeterozygosity(g,muts=muts1,start=0,end=899999) + " sel Het: " + (10.0/0.1)*calcHeterozygosity(g,muts=muts2));
+	
+	return;
+}
+
+
